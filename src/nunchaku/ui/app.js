@@ -73,11 +73,11 @@ function renderDetail() {
     <div class="logs-head"><span>AIKO 会话 <small class="logs-source" id="session-source"></small></span><button class="text-button" data-action="session">刷新会话</button></div><div id="session">加载中…</div>
   </div>`;
   loadLogs(service.name);
-  loadSession(service.name);
+  loadRuns(service.name);
 }
 
 // One entry per run: aiko's own JSON summary (session id, turns, tokens) when the engine prints one.
-function renderSession(result) {
+function renderRuns(result) {
   const node = $("#session");
   if (!node) return;
   const runs = result.runs || [];
@@ -99,10 +99,10 @@ function renderSession(result) {
   node.innerHTML = table + engine;
 }
 
-async function loadSession(name) {
+async function loadRuns(name) {
   try {
     const result = await request(`${path(name)}/session`);
-    if (state.selected === name && $("#session")) renderSession(result);
+    if (state.selected === name && $("#session")) renderRuns(result);
   } catch (error) {
     if (state.selected === name && $("#session")) $("#session").textContent = error.message;
   }
@@ -249,7 +249,7 @@ async function perform(action) {
     return;
   }
   if (action === "logs") { await loadLogs(service.name); return; }
-  if (action === "session") { await loadSession(service.name); return; }
+  if (action === "session") { await loadRuns(service.name); return; }
   if (action === "edit") { openService(service); return; }
   if (action === "export") {
     state.exporting = service.name;
@@ -475,5 +475,5 @@ refresh();
 setInterval(() => {
   if (document.hidden || state.busy || $("#service-dialog").open || $("#export-dialog").open) return;
   refresh(true);
-  if (state.selected && $("#session")) loadSession(state.selected);
+  if (state.selected && $("#session")) loadRuns(state.selected);
 }, 5000);
