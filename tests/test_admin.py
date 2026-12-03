@@ -157,6 +157,41 @@ class CustomEngineSaveTests(unittest.TestCase):
                 manager.save({**item, "port": busy}, "svc")
 
 
+class SessionPanelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runs_and_engine_output_are_served_for_a_service(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "private"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("instructions", encoding="utf-8")
+            config = root / "services.json"
+            config.write_text(json.dumps({"services": [{
+                "name": "demo", "description": "Do a task", "skill": str(skill),
+                "engine": "codex", "port": 18765}]}), encoding="utf-8")
+            app = create_app(config)
+            AuthStore(auth_path(config)).set_admin("root", "correct-horse", create=True)
+            logs = root / ".nunchaku" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "demo.runs.jsonl").write_text("\n".join(json.dumps(run) for run in [
+                {"at": "2026-12-03 10:00:00", "ok": True, "seconds": 1.0, "task": "a", "error": None,
+                 "session": "session-1", "turns": 2},
+                {"at": "2026-12-03 10:05:00", "ok": False, "seconds": 2.0, "task": "b", "error": "超时 60s"},
+            ]) + "\n", encoding="utf-8")
+            (logs / "demo.engine.log").write_text('{"msg":"tool_completed"}\n', encoding="utf-8")
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
+                await client.post("/api/session/login", json={"name": "root", "password": "correct-horse"})
+                response = await client.get("/api/services/demo/session")
+                self.assertEqual(response.status_code, 200, response.text)
+                body = response.json()
+                self.assertEqual([run["at"] for run in body["runs"]],
+                                 ["2026-12-03 10:05:00", "2026-12-03 10:00:00"])
+                self.assertEqual(body["runs"][1]["session"], "session-1")
+                self.assertEqual(body["engine"], '{"msg":"tool_completed"}\n')
+                missing = await client.get("/api/services/nope/session")
+                self.assertEqual(missing.status_code, 404)
+
+
 class RemoteErrorTests(unittest.IsolatedAsyncioTestCase):
     async def test_unreachable_backend_names_the_cause(self) -> None:
         from nunchaku.bridge import invoke_remote

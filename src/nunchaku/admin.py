@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from . import journal
 from .auth import SESSION_TTL_SECONDS, AuthStore, auth_path
-from .config import Service, load_dashboard, load_gateway, load_services, parse_services
+from .config import Service, load_dashboard, load_gateway, load_services, logs_dir, parse_services
 
 # Service names start with a letter, so this log file can't collide with one.
 GATEWAY_LOG = "_gateway"
@@ -75,7 +75,7 @@ class ServiceManager:
         self.processes: dict[str, subprocess.Popen] = {}
         self.gateway_process: subprocess.Popen | None = None
         self.lock = threading.RLock()
-        self.logs_dir = self.path.parent / ".nunchaku" / "logs"
+        self.logs_dir = logs_dir(self.path)
         self.store = store or AuthStore(auth_path(self.path))
 
     def _write(self, services: list[Service]) -> None:
@@ -323,6 +323,29 @@ class ServiceManager:
             stream.seek(max(0, stream.tell() - 65536))
             return {"logs": stream.read().decode("utf-8", errors="replace"), "source": "file"}
 
+    def session(self, name: str) -> dict:
+        """Recent engine runs for a service, newest first, plus the last run's event output."""
+        with self.lock:
+            self._find(name)
+            history = self.logs_dir / f"{name}.runs.jsonl"
+            engine = self.logs_dir / f"{name}.engine.log"
+        runs: list[dict] = []
+        if history.exists():
+            text = history.read_text(encoding="utf-8", errors="replace")
+            for line in text.splitlines()[-50:]:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict):
+                    runs.append(item)
+        runs.reverse()
+        output = ""
+        if engine.exists():
+            # Tail only: an engine in -v mode can be chatty.
+            output = engine.read_text(encoding="utf-8", errors="replace")[-16384:]
+        return {"runs": runs, "engine": output}
+
     def close(self) -> None:
         self.stop_gateway()
         for name in list(self.processes):
@@ -432,6 +455,8 @@ def create_app(config_path: str | Path, store: AuthStore | None = None) -> Starl
             if request.method == "GET":
                 if action == "logs":
                     return JSONResponse(await asyncio.to_thread(manager.logs, name))
+                if action == "session":
+                    return JSONResponse(await asyncio.to_thread(manager.session, name))
                 if name is not None:
                     return JSONResponse({"error": "unsupported operation"}, status_code=405)
                 return JSONResponse({"services": manager.list()})

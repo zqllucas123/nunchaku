@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -33,7 +34,7 @@ class SkillResult(BaseModel):
     note: str
 
 
-def build_server(service: Service) -> FastMCP:
+def build_server(service: Service, runs_dir: Path | None = None) -> FastMCP:
     mcp = FastMCP(
         name=f"nunchaku-{service.name}",
         instructions=(
@@ -62,10 +63,10 @@ def build_server(service: Service) -> FastMCP:
         ),
     )
     async def execute(task: str, files: list[dict[str, str]] | None = None) -> SkillResult:
-        return SkillResult.model_validate(await run_skill(service, task, files or []))
+        return SkillResult.model_validate(await run_skill(service, task, files or [], runs_dir))
 
     return mcp
 
 
-def serve(service: Service) -> None:
-    build_server(service).run(transport="streamable-http")
+def serve(service: Service, runs_dir: Path | None = None) -> None:
+    build_server(service, runs_dir).run(transport="streamable-http")

@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .bridge import serve_bridge
-from .config import SERVICE_NAME, Service, load_services
+from .config import SERVICE_NAME, Service, load_services, logs_dir
 from .server import serve
 
 
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{service.name}\t{service.engine}\t{service.host}:{service.port}\t{service.description}")
             return 0
         if args.action == "serve":
-            serve(_select(services, args.service))
+            serve(_select(services, args.service), logs_dir(args.config))
             return 0
         if args.action == "client-skill":
             service = _select(services, args.service)
@@ -276,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
                   "nothing left for this unit to run.", file=sys.stderr)
         if serving:
             print("nunchaku: serving " + ", ".join(f"{s.name} on {s.host}:{s.port}" for s in serving), flush=True)
-        processes = [multiprocessing.Process(target=serve, args=(service,), name=service.name)
+        processes = [multiprocessing.Process(target=serve, args=(service, logs_dir(args.config)),
+                                             name=service.name)
                      for service in serving]
         for process in processes:
             process.start()

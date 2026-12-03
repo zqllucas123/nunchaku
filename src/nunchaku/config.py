@@ -90,6 +90,11 @@ def load_dashboard(path: str | Path) -> Dashboard:
                      _unit(item, "gateway_unit", Dashboard.gateway_unit))
 
 
+def logs_dir(path: str | Path) -> Path:
+    """Where the dashboard and the services it starts both read/write run records."""
+    return Path(path).expanduser().resolve().parent / ".nunchaku" / "logs"
+
+
 def load_services(path: str | Path) -> list[Service]:
     config_path = Path(path).expanduser().resolve()
     raw = json.loads(config_path.read_text(encoding="utf-8"))

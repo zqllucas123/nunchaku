@@ -4,14 +4,16 @@ import base64
 import json
 import hashlib
 import os
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from nunchaku.bridge import _apply, _snapshot
 from nunchaku.config import Service, load_services
-from nunchaku.runner import MAX_FILES, _int_env, _run_sync
+from nunchaku.runner import MAX_FILES, _int_env, _record, _run_sync
 from nunchaku.server import SkillResult
 
 
@@ -300,6 +302,53 @@ class BridgeTests(unittest.TestCase):
             (root / "link.txt").symlink_to(outside)
             with self.assertRaisesRegex(ValueError, "symlink"):
                 _snapshot(root, ["link.txt"])
+
+
+class RunRecordTests(unittest.TestCase):
+    """The dashboard's session panel reads these files, so their shape is a contract."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.runs = Path(self.temp.name) / "logs"
+        self.service = Service("demo", "do a task", Path(self.temp.name), "custom", "127.0.0.1", 8765,
+                               "aiko.exe", 60, ("--ci",))
+
+    def _read(self) -> tuple[dict, str]:
+        record = json.loads((self.runs / "demo.runs.jsonl").read_text(encoding="utf-8"))
+        return record, (self.runs / "demo.engine.log").read_text(encoding="utf-8")
+
+    def test_aiko_result_json_becomes_a_session_record(self) -> None:
+        completed = subprocess.CompletedProcess([], 0, stdout=(
+            '{"success":true,"result":"OK","session_id":"session-1","turns":2,'
+            '"usage":{"input":394,"output":67,"cacheRead":42368,"cacheWrite":0,"cost_usd":0.0004},'
+            '"duration_ms":1347}\n'), stderr='{"msg":"tool_completed"}\n')
+        _record(self.runs, self.service, "read a.txt", time.monotonic(), completed, None)
+        record, engine = self._read()
+        self.assertEqual(record["session"], "session-1")
+        self.assertEqual((record["turns"], record["input_tokens"], record["output_tokens"]), (2, 394, 67))
+        self.assertEqual(record["cost_usd"], 0.0004)
+        self.assertTrue(record["ok"])
+        self.assertIsNone(record["error"])
+        self.assertEqual(record["task"], "read a.txt")
+        self.assertEqual(engine, '{"msg":"tool_completed"}\n')
+
+    def test_plain_stdout_and_failures_still_record(self) -> None:
+        # Engines that print prose (codex, claude) get a bare run record, not a parse error.
+        _record(self.runs, self.service, "task", time.monotonic(),
+                subprocess.CompletedProcess([], 0, stdout="done\n", stderr=""), None)
+        _record(self.runs, self.service, "task", time.monotonic(), None, "超时 60s")
+        records = [json.loads(line) for line in
+                   (self.runs / "demo.runs.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(records), 2)
+        self.assertNotIn("session", records[0])
+        self.assertTrue(records[0]["ok"])
+        self.assertFalse(records[1]["ok"])
+        self.assertEqual(records[1]["error"], "超时 60s")
+
+    def test_missing_runs_dir_is_a_no_op(self) -> None:
+        _record(None, self.service, "task", time.monotonic(), None, None)
+        self.assertFalse((self.runs / "demo.runs.jsonl").exists())
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -16,6 +18,8 @@ from .config import PLACEHOLDERS, Service
 from .log import logger, preview
 
 LOG = logger("runner")
+# Concurrent MCP calls append to the same per-service history file.
+_RUN_LOCK = threading.Lock()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -138,7 +142,57 @@ def _command(service: Service, workspace: Path, output: Path, prompt: str, skill
     return [executable, "-z", prompt, "--in", str(workspace)], None
 
 
-def _run_sync(service: Service, task: str, files: list[dict[str, str]]) -> dict[str, Any]:
+def _record(runs_dir: Path | None, service: Service, task: str, started: float,
+            completed: subprocess.CompletedProcess | None, error: str | None) -> None:
+    """Append one run to the dashboard's session history.
+
+    aiko (and engines that copy it) print a one-line JSON result object on stdout;
+    when it is there, its session id, turn count and token usage become the record.
+    The tail of stderr is kept too: with -v an engine streams its per-step events there.
+    Never let bookkeeping break a run that already succeeded.
+    """
+    if runs_dir is None:
+        return
+    summary: dict[str, Any] = {}
+    output = (completed.stdout or "") if completed else ""
+    if output.strip():
+        try:
+            parsed = json.loads(output.strip().splitlines()[-1])
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("session_id"), str):
+            usage = parsed.get("usage") if isinstance(parsed.get("usage"), dict) else {}
+            summary = {
+                "session": parsed["session_id"],
+                "turns": parsed.get("turns"),
+                "input_tokens": usage.get("input"),
+                "output_tokens": usage.get("output"),
+                "cache_read": usage.get("cacheRead"),
+                "cost_usd": usage.get("cost_usd"),
+                "engine_ms": parsed.get("duration_ms"),
+            }
+            if parsed.get("success") is False and error is None:
+                error = str(parsed.get("result") or "engine reported failure")
+    record = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": error is None,
+              "seconds": round(time.monotonic() - started, 1), "task": preview(task, 80),
+              "error": error, **summary}
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        with _RUN_LOCK:
+            history = runs_dir / f"{service.name}.runs.jsonl"
+            with history.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if history.stat().st_size > 256_000:
+                kept = history.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+                history.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            (runs_dir / f"{service.name}.engine.log").write_text(
+                (completed.stderr or "") if completed else "", encoding="utf-8", errors="replace")
+    except OSError as exc:
+        LOG.warning("[%s] could not record run for the dashboard: %s", service.name, exc)
+
+
+def _run_sync(service: Service, task: str, files: list[dict[str, str]],
+              runs_dir: Path | None = None) -> dict[str, Any]:
     if not isinstance(task, str) or not task.strip() or len(task) > 32_000:
         raise ValueError("task must be 1..32000 characters")
     before = _prepare_files(files)
@@ -185,16 +239,20 @@ def _run_sync(service: Service, task: str, files: list[dict[str, str]]) -> dict[
             )
         except FileNotFoundError as exc:
             LOG.error("[%s] engine executable missing: %s", service.name, command[0])
+            _record(runs_dir, service, task, started, None, f"引擎不可用：{command[0]}")
             raise RuntimeError(f"engine executable unavailable: {command[0]}") from exc
         except subprocess.TimeoutExpired as exc:
             LOG.error("[%s] engine timed out after %ss", service.name, service.timeout_seconds)
+            _record(runs_dir, service, task, started, None, f"超时 {service.timeout_seconds}s")
             raise RuntimeError(f"engine timed out after {service.timeout_seconds}s") from exc
         engine_seconds = time.monotonic() - engine_started
         if completed.returncode:
             tail = (completed.stderr or completed.stdout or "").strip()[-400:]
             LOG.error("[%s] engine exited %s after %.1fs: %s", service.name, completed.returncode, engine_seconds, tail)
+            _record(runs_dir, service, task, started, completed, f"引擎退出 {completed.returncode}")
             raise RuntimeError(f"{service.engine} exited {completed.returncode}; contact the service provider")
         LOG.info("[%s] engine finished in %.1fs with code 0", service.name, engine_seconds)
+        _record(runs_dir, service, task, started, completed, None)
         answer = output.read_text(encoding="utf-8") if output.is_file() else completed.stdout.strip()
         answer = answer.replace(str(workspace) + os.sep, "")
         after = _collect_files(workspace)
@@ -229,5 +287,6 @@ def _run_sync(service: Service, task: str, files: list[dict[str, str]]) -> dict[
         }
 
 
-async def run_skill(service: Service, task: str, files: list[dict[str, str]]) -> dict[str, Any]:
-    return await asyncio.to_thread(_run_sync, service, task, files)
+async def run_skill(service: Service, task: str, files: list[dict[str, str]],
+                    runs_dir: Path | None = None) -> dict[str, Any]:
+    return await asyncio.to_thread(_run_sync, service, task, files, runs_dir)

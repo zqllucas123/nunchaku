@@ -70,8 +70,42 @@ function renderDetail() {
     <div class="action-row">${startStop}<button class="button secondary" data-action="export">导出连接包</button><span class="spacer"></span><button class="button secondary" data-action="edit" ${running ? "disabled title='请先停止服务'" : ""}>编辑</button><button class="button danger" data-action="delete" ${running ? "disabled title='请先停止服务'" : ""}>删除</button></div>
     ${external ? `<p class="detail-desc external-note">该服务由外部进程（如 systemd）运行。修改配置后需在服务器上重启服务进程才会生效；下方日志读取自 systemd journal。</p>` : ""}
     <div class="logs-head"><span>运行日志 <small class="logs-source" id="logs-source"></small></span><button class="text-button" data-action="logs">刷新日志</button></div><pre class="logs" id="logs">加载中…</pre>
+    <div class="logs-head"><span>AIKO 会话 <small class="logs-source" id="session-source"></small></span><button class="text-button" data-action="session">刷新会话</button></div><div id="session">加载中…</div>
   </div>`;
   loadLogs(service.name);
+  loadSession(service.name);
+}
+
+// One entry per run: aiko's own JSON summary (session id, turns, tokens) when the engine prints one.
+function renderSession(result) {
+  const node = $("#session");
+  if (!node) return;
+  const runs = result.runs || [];
+  const source = $("#session-source");
+  if (source) source.textContent = runs.length ? `最近 ${runs.length} 次运行` : "";
+  const table = runs.length ? `<div class="key-list"><table class="key-table"><thead><tr><th>时间</th><th>结果</th><th>轮次</th><th>Token 入/出</th><th>耗时</th><th>会话</th></tr></thead><tbody>${
+    runs.map((run) => `<tr>
+      <td>${escapeHtml(run.at)}<small>${escapeHtml(run.task)}</small></td>
+      <td>${run.ok ? "完成" : `<span class="danger-text">失败</span>`}${run.error ? `<small>${escapeHtml(run.error)}</small>` : ""}</td>
+      <td>${escapeHtml(run.turns ?? "—")}</td>
+      <td>${escapeHtml(run.input_tokens ?? "—")} / ${escapeHtml(run.output_tokens ?? "—")}${run.cost_usd == null ? "" : `<small>$${escapeHtml(run.cost_usd)}</small>`}</td>
+      <td>${run.engine_ms == null ? `${escapeHtml(run.seconds)} 秒` : `${escapeHtml((run.engine_ms / 1000).toFixed(1))} 秒`}</td>
+      <td><code title="${escapeHtml(run.session || "")}">${escapeHtml((run.session || "—").slice(0, 18))}</code></td>
+    </tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">还没有会话记录。服务收到调用后，这里会显示每次运行的轮次、Token 和耗时。</p>`;
+  const engine = result.engine
+    ? `<div class="logs-head"><span class="muted">最近一次运行的引擎事件</span></div><pre class="logs" id="engine-logs">${escapeHtml(result.engine)}</pre>`
+    : `<p class="muted">引擎没有事件输出。给 aiko 的参数加上 -v，这里就会显示每次运行的工具调用和 API 事件。</p>`;
+  node.innerHTML = table + engine;
+}
+
+async function loadSession(name) {
+  try {
+    const result = await request(`${path(name)}/session`);
+    if (state.selected === name && $("#session")) renderSession(result);
+  } catch (error) {
+    if (state.selected === name && $("#session")) $("#session").textContent = error.message;
+  }
 }
 
 const logSource = (result) => result.source === "journal" ? `来自 systemd journal · ${result.unit}` : result.source === "file" ? "来自管理台日志文件" : "";
@@ -215,6 +249,7 @@ async function perform(action) {
     return;
   }
   if (action === "logs") { await loadLogs(service.name); return; }
+  if (action === "session") { await loadSession(service.name); return; }
   if (action === "edit") { openService(service); return; }
   if (action === "export") {
     state.exporting = service.name;
@@ -437,4 +472,8 @@ $("#logout").addEventListener("click", async () => { try { await request("/api/s
 loadSession();
 showView(location.hash === "#keys" ? "keys" : "services");
 refresh();
-setInterval(() => { if (!document.hidden && !state.busy && !$("#service-dialog").open && !$("#export-dialog").open) refresh(true); }, 5000);
+setInterval(() => {
+  if (document.hidden || state.busy || $("#service-dialog").open || $("#export-dialog").open) return;
+  refresh(true);
+  if (state.selected && $("#session")) loadSession(state.selected);
+}, 5000);
