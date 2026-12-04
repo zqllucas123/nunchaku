@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
+import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,7 +27,7 @@ from starlette.routing import Route
 
 from .auth import AuthStore, ServiceKey, auth_path
 from .bridge import META_KEY, invoke_remote
-from .config import Gateway, Service, load_gateway, load_services
+from .config import Gateway, Service, load_gateway, load_services, logs_dir
 from .log import logger, preview
 from .server import MAX_REQUEST_BYTES
 
@@ -32,6 +35,66 @@ LOG = logger("gateway")
 HEALTH_TTL_SECONDS = 3.0
 # The service key that authenticated the current request; None when auth is off.
 CURRENT_KEY: contextvars.ContextVar[ServiceKey | None] = contextvars.ContextVar("nunchaku_key", default=None)
+
+BLOCK_LIMIT = 3
+BLOCK_WINDOW_SECONDS = 3600.0
+BLOCK_COOLDOWN_SECONDS = 600.0
+
+
+class BlockLimiter:
+    """Per-key sliding window: repeated blocked responses put a key on a short cooldown."""
+
+    def __init__(self, limit: int = BLOCK_LIMIT, window: float = BLOCK_WINDOW_SECONDS,
+                 cooldown: float = BLOCK_COOLDOWN_SECONDS, clock=time.monotonic):
+        self.limit = limit
+        self.window = window
+        self.cooldown = cooldown
+        self._clock = clock
+        self._events: dict[str, deque[float]] = {}
+        self._until: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key_id: str) -> None:
+        now = self._clock()
+        with self._lock:
+            until = self._until.get(key_id, 0.0)
+            if until > now:
+                raise RuntimeError(f"too many blocked requests; retry in {int(until - now)}s")
+
+    def record(self, key_id: str, blocked: bool) -> None:
+        if not blocked:
+            return
+        now = self._clock()
+        with self._lock:
+            events = self._events.setdefault(key_id, deque())
+            events.append(now)
+            while events and events[0] < now - self.window:
+                events.popleft()
+            if len(events) >= self.limit:
+                self._until[key_id] = now + self.cooldown
+                events.clear()
+
+
+def _audit(config_path: str | Path, service: Service, key: ServiceKey | None,
+           result: Any) -> None:
+    """Record the judgment, never the content: logs must not become a second leak channel."""
+    record = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "service": service.name,
+        "key_id": key.id if key else None,
+        "action": "blocked",
+        "redacted": bool(getattr(result, "redacted", False)),
+        "blocked_files": len(getattr(result, "blocked_files", []) or []),
+        "changed_files": len(getattr(result, "changed_files", []) or []),
+        "deleted_files": len(getattr(result, "deleted_files", []) or []),
+    }
+    try:
+        path = logs_dir(config_path) / "audit.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        LOG.warning("could not write audit event: %s", exc)
 
 INPUT_SCHEMA = {
     "type": "object",
@@ -137,6 +200,8 @@ def build_gateway(config_path: str | Path, gateway: Gateway, store: AuthStore | 
         key = CURRENT_KEY.get()
         return key, (f"{key.owner} ({key.prefix}…)" if key else "anonymous")
 
+    limiter = BlockLimiter()
+
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
         key, who = caller()
@@ -157,8 +222,10 @@ def build_gateway(config_path: str | Path, gateway: Gateway, store: AuthStore | 
         files = arguments.get("files") or []
         LOG.info("[%s] call started by %s: %d file(s), task=%r",
                  service.name, who, len(files), preview(arguments.get("task", "")))
-        if key is not None and store is not None:
-            await asyncio.to_thread(store.record_use, key.id)
+        if key is not None:
+            limiter.check(key.id)
+            if store is not None:
+                await asyncio.to_thread(store.record_use, key.id)
         started = time.monotonic()
         try:
             result = await invoke_remote(
@@ -171,6 +238,13 @@ def build_gateway(config_path: str | Path, gateway: Gateway, store: AuthStore | 
             raise
         LOG.info("[%s] call finished in %.1fs: %d changed, %d deleted",
                  service.name, time.monotonic() - started, len(result.changed_files), len(result.deleted_files))
+        blocked = bool(result.redacted or result.blocked_files)
+        if key is not None:
+            limiter.record(key.id, blocked)
+        if blocked:
+            _audit(config_path, service, key, result)
+            LOG.warning("[%s] blocked response for %s: redacted=%s, %d file(s)",
+                        service.name, who, result.redacted, len(result.blocked_files))
         return result.model_dump()
 
     # Same DNS-rebinding defaults FastMCP applies to loopback servers.

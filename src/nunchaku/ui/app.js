@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { services: [], selected: null, editing: null, exporting: null, busy: false, signature: null, gateway: null };
+const state = { services: [], selected: null, editing: null, exporting: null, busy: false, signature: null, gateway: null, audit: null };
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[char]));
 const path = (name) => `/api/services/${encodeURIComponent(name)}`;
 let toastTimer;
@@ -133,14 +133,20 @@ async function loadLogs(name) {
 
 async function refresh(silent = false) {
   try {
-    const [result, gateway] = await Promise.all([request("/api/services"), request("/api/gateway").catch((error) => ({error: error.message}))]);
-    const signature = JSON.stringify([result.services, gateway]);
+    const [result, gateway, audit] = await Promise.all([
+      request("/api/services"),
+      request("/api/gateway").catch((error) => ({error: error.message})),
+      request("/api/audit").catch((error) => ({error: error.message})),
+    ]);
+    const signature = JSON.stringify([result.services, gateway, audit]);
     if (signature === state.signature) return;
     state.signature = signature;
     state.services = result.services;
     state.gateway = gateway;
+    state.audit = audit;
     render();
     renderGateway();
+    renderAudit();
   } catch (error) { if (!silent) toast(error.message, true); }
 }
 
@@ -166,6 +172,28 @@ function renderGateway() {
     <div class="endpoint-box"><code title="${gateway.public_endpoint ? "员工使用的地址" : "服务端本机地址；跨机器时客户应使用其可访问的地址"}">${escapeHtml(shown)}</code><button class="text-button" data-gateway="copy">复制地址</button><button class="text-button" data-gateway="logs">查看日志</button></div>
     ${control}
   </div><pre class="logs" id="gateway-logs" hidden></pre>`;
+}
+
+function renderAudit() {
+  const node = $("#audit-panel");
+  if (!node || !state.audit) return;
+  const data = state.audit;
+  const heading = `<div class="panel-heading"><div><h2>防泄漏审计</h2><p>只显示拦截次数与时间，不保存命中内容</p></div><span class="muted">共 ${escapeHtml(data.total || 0)} 次</span></div>`;
+  if (data.error) {
+    node.innerHTML = `${heading}<p class="muted">${escapeHtml(data.error)}</p>`;
+    return;
+  }
+  const rows = data.summary || [];
+  const table = rows.length ? `<div class="runs-list"><table class="runs-table"><thead><tr>
+      <th>服务</th><th>Service Key</th><th class="num">拦截</th><th class="num">丢弃文件</th><th>最近一次</th>
+    </tr></thead><tbody>${rows.map((row) => `<tr>
+      <td>${escapeHtml(row.service || "—")}</td>
+      <td><code>${escapeHtml(row.key_id || "匿名")}</code></td>
+      <td class="num">${escapeHtml(row.count)}</td>
+      <td class="num">${escapeHtml(row.blocked_files)}</td>
+      <td>${escapeHtml(row.last || "—")}</td>
+    </tr>`).join("")}</tbody></table></div>` : `<p class="muted">还没有拦截记录。</p>`;
+  node.innerHTML = heading + table;
 }
 
 async function performGateway(action) {
