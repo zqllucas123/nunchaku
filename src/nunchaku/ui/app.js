@@ -185,11 +185,12 @@ function renderAudit() {
   }
   const rows = data.summary || [];
   const table = rows.length ? `<div class="runs-list"><table class="runs-table"><thead><tr>
-      <th>服务</th><th>Service Key</th><th class="num">拦截</th><th class="num">丢弃文件</th><th>最近一次</th>
+      <th>服务</th><th>Service Key</th><th class="num">拦截</th><th class="num">影子命中</th><th class="num">丢弃文件</th><th>最近一次</th>
     </tr></thead><tbody>${rows.map((row) => `<tr>
       <td>${escapeHtml(row.service || "—")}</td>
       <td><code>${escapeHtml(row.key_id || "匿名")}</code></td>
-      <td class="num">${escapeHtml(row.count)}</td>
+      <td class="num">${escapeHtml(row.blocked ?? row.count)}</td>
+      <td class="num">${escapeHtml(row.shadow || 0)}</td>
       <td class="num">${escapeHtml(row.blocked_files)}</td>
       <td>${escapeHtml(row.last || "—")}</td>
     </tr>`).join("")}</tbody></table></div>` : `<p class="muted">还没有拦截记录。</p>`;

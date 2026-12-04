@@ -218,16 +218,20 @@ class AuditSummaryTests(unittest.TestCase):
                             "redacted": False, "blocked_files": 2}),
                 json.dumps({"at": "2026-12-04 10:02:00", "service": "b", "key_id": "k2",
                             "redacted": True, "blocked_files": 0}),
+                json.dumps({"at": "2026-12-04 10:00:30", "service": "a", "key_id": None,
+                            "action": "shadow", "rules": ["L2"], "counts": {}}),
             ]) + "\n", encoding="utf-8")
             manager = ServiceManager(root / "services.json")
             try:
                 result = manager.audit()
             finally:
                 manager.close()
-        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["total"], 4)
         self.assertEqual(result["summary"][0]["service"], "b")
-        first = next(row for row in result["summary"] if row["service"] == "a")
+        first = next(row for row in result["summary"] if row["service"] == "a" and row["key_id"] == "k1")
         self.assertEqual((first["count"], first["redacted"], first["blocked_files"]), (2, 1, 3))
+        shadow = next(row for row in result["summary"] if row["shadow"])
+        self.assertEqual((shadow["service"], shadow["shadow"], shadow["blocked"]), ("a", 1, 0))
 
 
 if __name__ == "__main__":

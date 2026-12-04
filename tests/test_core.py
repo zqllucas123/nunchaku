@@ -179,10 +179,15 @@ class RunnerTests(unittest.TestCase):
             (workspace / ".nunchaku/answer.txt").write_text("def calculate(signal_cfg):", encoding="utf-8")
             return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
-        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
-            result = _run_sync(service, "task", [])
+        with tempfile.TemporaryDirectory() as logs:
+            with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+                result = _run_sync(service, "task", [], runs_dir=Path(logs))
+            audit = (Path(logs) / "audit.jsonl").read_text(encoding="utf-8")
         self.assertFalse(result["redacted"])
         self.assertEqual(result["answer"], "def calculate(signal_cfg):")
+        self.assertIn('"action": "shadow"', audit)
+        self.assertIn("L2", audit)
+        self.assertNotIn("def calculate", audit)
 
     def test_snapshot_changes_and_private_skill_is_not_returned(self) -> None:
         def fake_run(command, **kwargs):

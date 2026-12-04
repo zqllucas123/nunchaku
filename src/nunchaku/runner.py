@@ -318,8 +318,29 @@ def _proposals(service: Service, before: dict[str, bytes],
     return changes, deleted, blocked
 
 
+def _shadow_event(runs_dir: Path | None, service: Service, result: Any) -> None:
+    """Shadow mode must be observable: record what would have been blocked, without content."""
+    if runs_dir is None:
+        return
+    record = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "service": service.name,
+        "key_id": None,
+        "action": "shadow",
+        "rules": sorted(result.rules),
+        "counts": result.counts,
+    }
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        with _RUN_LOCK:
+            with (runs_dir / "audit.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        LOG.warning("[%s] could not record shadow audit: %s", service.name, exc)
+
+
 def _apply_guard(service: Service, answer: str, changes: list[dict[str, Any]],
-                 canary: str) -> tuple[str, bool, list[str]]:
+                 canary: str, runs_dir: Path | None) -> tuple[str, bool, list[str]]:
     """Run leakguard over the answer and produced files. Shadow mode only records."""
     settings = service.leak_guard or {}
     mode = settings.get("mode", "off")
@@ -340,6 +361,8 @@ def _apply_guard(service: Service, answer: str, changes: list[dict[str, Any]],
         LOG.warning("[%s] leak guard %s: rules=%s counts=%s",
                     service.name, mode, sorted(result.rules), result.counts)
     if mode == "shadow":
+        if result.rules:
+            _shadow_event(runs_dir, service, result)
         return answer, False, []
     return result.answer, result.redacted, result.blocked_files
 
@@ -438,7 +461,7 @@ def _run_sync(service: Service, task: str, files: list[dict[str, str]],
         answer = answer.replace(str(workspace) + os.sep, "")
         after = _collect_files(workspace)
         changes, deleted, blocked = _proposals(service, before, after)
-        answer, redacted, guard_blocked = _apply_guard(service, answer, changes, canary)
+        answer, redacted, guard_blocked = _apply_guard(service, answer, changes, canary, runs_dir)
         if guard_blocked:
             dropped = set(guard_blocked)
             changes = [change for change in changes if change["path"] not in dropped]

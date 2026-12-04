@@ -365,9 +365,13 @@ class ServiceManager:
                 key_id = str(item.get("key_id") or "")
                 row = rows.setdefault((service, key_id), {
                     "service": service, "key_id": key_id, "count": 0,
-                    "redacted": 0, "blocked_files": 0, "last": "",
+                    "blocked": 0, "shadow": 0, "redacted": 0, "blocked_files": 0, "last": "",
                 })
                 row["count"] += 1
+                if str(item.get("action") or "blocked") == "shadow":
+                    row["shadow"] += 1
+                else:
+                    row["blocked"] += 1
                 row["redacted"] += 1 if item.get("redacted") else 0
                 row["blocked_files"] += int(item.get("blocked_files") or 0)
                 row["last"] = str(item.get("at") or row["last"])
