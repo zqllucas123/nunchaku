@@ -240,6 +240,7 @@ A-01 → A-02 → A-04 → A-08 → A-09(M1) → B-02 → B-03 → B-09 → B-10
 | B-08 36 条自动化 | 已完成 | 合成 fixture + 36 条输出形态矩阵 + 留出集；新增 `tools/run_leak_cases.py` 与 `tests/leak_cases/st-agents.json` 用于在线跑批 |
 | B-09 影子模式 | 部分完成 | 配置已支持 `mode=shadow`（只记录不拦截）；未部署 |
 | B-10 强制与回滚 | 部分完成 | 回滚开关（enforce → shadow/off）已由测试覆盖；线上演练待运维 |
+| C-04 运行手册 | 部分完成 | [runbook.md](./runbook.md) 已写；上线后的复盘记录待补 |
 
 当前测试结果：`test_leakguard` 14 项、`test_leak_cases` 4 项（36 条用例矩阵 + 残留/夹带）、`test_limiter` 4 项通过；`test_core` 32 项中 1 项因 Windows 无符号链接权限报错；`test_mcp_integration` 因 Windows 不能直接执行无扩展名 shebang 脚本报 `WinError 193`；其余模块（admin、auth、cli、gateway、journal）全部通过。两项失败均与本次改动无关，属于本机环境限制；admin 曾出现一次端口/时序导致的偶发失败，重跑通过。
 
