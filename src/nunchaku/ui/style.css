@@ -9,7 +9,8 @@
 .form-grid .grant-field{grid-column:1/-1}.form-grid label.check{display:flex;font-weight:500;font-size:12px}.form-grid label.check input{display:inline-block;width:auto;height:auto;margin:2px 0 0;padding:0;box-shadow:none;flex:none}.form-grid label.check span{display:block;margin:0}.form-grid label.check small{display:block;font-size:11px;color:#98a5b5;font-weight:400;margin-top:2px}.form-grid label.check strong{font-size:12px;color:#33445b}
 .modal>.modal-head,.modal>.modal-intro,.modal>.endpoint-box,.modal>.setup-note,.modal>.modal-actions{margin-left:25px;margin-right:25px}.modal>.modal-head{margin-top:25px}.modal>.modal-actions{margin-bottom:25px}.modal>.setup-note{margin-top:14px}
 .logs-source{font-weight:400;font-size:10px;color:#98a5b5;margin-left:6px}
-.runs-list{padding:4px 10px 12px;overflow-x:auto}
+.runs-list{padding:4px 10px 12px;overflow:auto;max-height:340px}
+.runs-table thead th{position:sticky;top:0;background:#fff;z-index:1}
 .runs-table{width:100%;border-collapse:collapse;font-size:12px;color:#33445b}
 .runs-table th{text-align:left;font-size:11px;color:#8d9bad;font-weight:700;padding:12px 12px 8px;border-bottom:1px solid #eef1f5;white-space:nowrap}
 .runs-table td{padding:10px 12px;border-bottom:1px solid #f2f4f8;white-space:nowrap;vertical-align:middle}
