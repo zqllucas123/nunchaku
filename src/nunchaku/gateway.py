@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import json
 import threading
 import time
 from collections import deque
@@ -25,6 +24,7 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .audit import append as append_audit
 from .auth import AuthStore, ServiceKey, auth_path
 from .bridge import META_KEY, invoke_remote
 from .config import Gateway, Service, load_gateway, load_services, logs_dir
@@ -89,10 +89,7 @@ def _audit(config_path: str | Path, service: Service, key: ServiceKey | None,
         "deleted_files": len(getattr(result, "deleted_files", []) or []),
     }
     try:
-        path = logs_dir(config_path) / "audit.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        append_audit(logs_dir(config_path) / "audit.jsonl", record)
     except OSError as exc:
         LOG.warning("could not write audit event: %s", exc)
 

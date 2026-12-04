@@ -17,6 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .audit import append as append_audit
 from .config import PLACEHOLDERS, Service
 from .leakguard import Thresholds, apply as guard_apply, get_index
 from .log import logger, preview
@@ -331,10 +332,8 @@ def _shadow_event(runs_dir: Path | None, service: Service, result: Any) -> None:
         "counts": result.counts,
     }
     try:
-        runs_dir.mkdir(parents=True, exist_ok=True)
         with _RUN_LOCK:
-            with (runs_dir / "audit.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            append_audit(runs_dir / "audit.jsonl", record)
     except OSError as exc:
         LOG.warning("[%s] could not record shadow audit: %s", service.name, exc)
 
