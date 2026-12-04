@@ -204,5 +204,31 @@ class RemoteErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("TaskGroup", str(caught.exception))
 
 
+class AuditSummaryTests(unittest.TestCase):
+    def test_audit_summary_groups_by_service_and_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "services.json").write_text(json.dumps({"services": []}), encoding="utf-8")
+            logs = root / ".nunchaku" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "audit.jsonl").write_text("\n".join([
+                json.dumps({"at": "2026-12-04 10:00:00", "service": "a", "key_id": "k1",
+                            "redacted": True, "blocked_files": 1}),
+                json.dumps({"at": "2026-12-04 10:01:00", "service": "a", "key_id": "k1",
+                            "redacted": False, "blocked_files": 2}),
+                json.dumps({"at": "2026-12-04 10:02:00", "service": "b", "key_id": "k2",
+                            "redacted": True, "blocked_files": 0}),
+            ]) + "\n", encoding="utf-8")
+            manager = ServiceManager(root / "services.json")
+            try:
+                result = manager.audit()
+            finally:
+                manager.close()
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["summary"][0]["service"], "b")
+        first = next(row for row in result["summary"] if row["service"] == "a")
+        self.assertEqual((first["count"], first["redacted"], first["blocked_files"]), (2, 1, 3))
+
+
 if __name__ == "__main__":
     unittest.main()

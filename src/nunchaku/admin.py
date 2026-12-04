@@ -42,9 +42,11 @@ PUBLIC_ASSETS = {"style.css", "login.js"}
 def _entry(service: Service) -> dict:
     result = asdict(service)
     result["skill"] = str(service.skill)
-    # asdict keeps tuples; parse_services expects JSON shapes, so args must round-trip as a list.
+    # asdict keeps tuples; parse_services expects JSON shapes, so they must round-trip as lists.
     if service.args is not None:
         result["args"] = list(service.args)
+    if service.output_extensions is not None:
+        result["output_extensions"] = list(service.output_extensions)
     return result
 
 
@@ -127,7 +129,8 @@ class ServiceManager:
     def save(self, item: object, original_name: str | None = None) -> dict:
         if not isinstance(item, dict):
             raise ValueError("service must be an object")
-        allowed = {"name", "description", "skill", "engine", "host", "port", "command", "timeout_seconds", "args"}
+        allowed = {"name", "description", "skill", "engine", "host", "port", "command", "timeout_seconds",
+                   "args", "execution", "entry", "output_policy", "output_extensions", "leak_guard"}
         if set(item) - allowed:
             raise ValueError("unknown service field")
         requested_port = None
@@ -346,6 +349,31 @@ class ServiceManager:
             output = engine.read_text(encoding="utf-8", errors="replace")[-16384:]
         return {"runs": runs, "engine": output}
 
+    def audit(self) -> dict:
+        """Blocked-request counts per service and key. The log holds no content by design."""
+        path = self.logs_dir / "audit.jsonl"
+        rows: dict[tuple[str, str], dict] = {}
+        if path.exists():
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                service = str(item.get("service") or "")
+                key_id = str(item.get("key_id") or "")
+                row = rows.setdefault((service, key_id), {
+                    "service": service, "key_id": key_id, "count": 0,
+                    "redacted": 0, "blocked_files": 0, "last": "",
+                })
+                row["count"] += 1
+                row["redacted"] += 1 if item.get("redacted") else 0
+                row["blocked_files"] += int(item.get("blocked_files") or 0)
+                row["last"] = str(item.get("at") or row["last"])
+        summary = sorted(rows.values(), key=lambda row: row["last"], reverse=True)
+        return {"summary": summary, "total": sum(row["count"] for row in summary)}
+
     def close(self) -> None:
         self.stop_gateway()
         for name in list(self.processes):
@@ -504,6 +532,9 @@ def create_app(config_path: str | Path, store: AuthStore | None = None) -> Starl
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
 
+    async def audit_api(request: Request) -> Response:
+        return JSONResponse(await asyncio.to_thread(manager.audit))
+
     async def connector(request: Request) -> Response:
         from .cli import _client_skill, _codex_metadata, _validate_url
 
@@ -567,6 +598,7 @@ def create_app(config_path: str | Path, store: AuthStore | None = None) -> Starl
         Route("/api/services", api, methods=["GET", "POST"]),
         Route("/api/gateway", gateway_api, methods=["GET"]),
         Route("/api/gateway/{action}", gateway_api, methods=["GET", "POST"]),
+        Route("/api/audit", audit_api, methods=["GET"]),
         Route("/api/services/{name}/connector", connector, methods=["GET"]),
         Route("/api/services/{name}/{action}", api, methods=["GET", "POST"]),
         Route("/api/services/{name}", api, methods=["PUT", "DELETE"]),

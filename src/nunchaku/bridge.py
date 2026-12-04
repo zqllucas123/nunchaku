@@ -32,6 +32,9 @@ class BridgeResult(BaseModel):
     conflicts: list[str]
     proposed_changes: list[dict[str, Any]]
     proposed_deletions: list[dict[str, Any]]
+    # Files the server dropped instead of returning; never written locally.
+    blocked_files: list[str] = []
+    redacted: bool = False
 
 
 def _target(root: Path, relative: str) -> Path:
@@ -116,6 +119,8 @@ def _apply(root: Path, result: SkillResult, apply_changes: bool) -> BridgeResult
         conflicts=conflicts,
         proposed_changes=[] if applied or removed else [_stash_proposal(root, p) for p in proposals],
         proposed_deletions=[] if applied or removed else deletions,
+        blocked_files=result.blocked_files,
+        redacted=result.redacted,
     )
 
 

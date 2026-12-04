@@ -71,6 +71,61 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(service.command, "C:\\Program Files\\codex.exe")
 
 
+    def test_native_execution_requires_an_entry_inside_the_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "private"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("x", encoding="utf-8")
+            (skill / "run.py").write_text("print('{}')", encoding="utf-8")
+            config = root / "services.json"
+            base = {"name": "svc", "description": "D", "skill": "private", "engine": "codex", "port": 8765}
+            config.write_text(json.dumps({"services": [dict(base, execution="native")]}))
+            with self.assertRaisesRegex(ValueError, "requires entry"):
+                load_services(config)
+            config.write_text(json.dumps({"services": [dict(base, execution="native", entry="../run.py")]}))
+            with self.assertRaisesRegex(ValueError, "inside the skill"):
+                load_services(config)
+            config.write_text(json.dumps({"services": [dict(base, execution="native", entry="run.py")]}))
+            service = load_services(config)[0]
+            self.assertEqual((service.execution, service.entry), ("native", "run.py"))
+
+    def test_output_policy_and_extensions_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "private"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("x", encoding="utf-8")
+            config = root / "services.json"
+            base = {"name": "svc", "description": "D", "skill": "private", "engine": "codex", "port": 8765}
+            config.write_text(json.dumps({"services": [dict(
+                base, output_policy="any", output_extensions=[".MD", ".txt"])]}))
+            service = load_services(config)[0]
+            self.assertEqual(service.output_policy, "any")
+            self.assertEqual(service.output_extensions, (".md", ".txt"))
+            config.write_text(json.dumps({"services": [dict(base, output_policy="sometimes")]}))
+            with self.assertRaisesRegex(ValueError, "output_policy"):
+                load_services(config)
+
+
+    def test_leak_guard_config_is_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            skill = root / "private"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("x", encoding="utf-8")
+            config = root / "services.json"
+            base = {"name": "svc", "description": "D", "skill": "private", "engine": "codex", "port": 8765}
+            config.write_text(json.dumps({"services": [dict(
+                base, leak_guard={"mode": "enforce", "strong_ids": 3, "public_terms": ["tier2_score"]})]}))
+            service = load_services(config)[0]
+            self.assertEqual(service.leak_guard["mode"], "enforce")
+            self.assertEqual(service.leak_guard["strong_ids"], 3)
+            config.write_text(json.dumps({"services": [dict(base, leak_guard={"mode": "loud"})]}))
+            with self.assertRaisesRegex(ValueError, "leak_guard.mode"):
+                load_services(config)
+
+
 class RunnerTests(unittest.TestCase):
     def test_int_env_override_is_optional_and_forgiving(self) -> None:
         """The output limit is raisable by environment, so an upgrade never clobbers it."""
@@ -94,11 +149,48 @@ class RunnerTests(unittest.TestCase):
         (skill / "SKILL.md").write_text("secret internal instructions", encoding="utf-8")
         self.service = Service("private", "do a task", skill, "codex", "127.0.0.1", 8765)
 
+    def test_leak_guard_refuses_private_content(self) -> None:
+        (self.service.skill / "ts.py").write_text("def calculate(signal_cfg):\n    return 0\n",
+                                                  encoding="utf-8")
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          output_policy="any", leak_guard={"mode": "enforce"})
+
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (workspace / ".nunchaku/answer.txt").write_text("def calculate(signal_cfg):", encoding="utf-8")
+            (workspace / "leak.md").write_text("def calculate(signal_cfg):", encoding="utf-8")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            result = _run_sync(service, "task", [])
+        self.assertTrue(result["redacted"])
+        self.assertNotIn("def calculate", result["answer"])
+        self.assertEqual(result["blocked_files"], ["leak.md"])
+        self.assertEqual(result["changed_files"], [])
+
+    def test_leak_guard_shadow_mode_only_records(self) -> None:
+        (self.service.skill / "ts.py").write_text("def calculate(signal_cfg):\n    return 0\n",
+                                                  encoding="utf-8")
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          output_policy="any", leak_guard={"mode": "shadow"})
+
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (workspace / ".nunchaku/answer.txt").write_text("def calculate(signal_cfg):", encoding="utf-8")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            result = _run_sync(service, "task", [])
+        self.assertFalse(result["redacted"])
+        self.assertEqual(result["answer"], "def calculate(signal_cfg):")
+
     def test_snapshot_changes_and_private_skill_is_not_returned(self) -> None:
         def fake_run(command, **kwargs):
             workspace = Path(kwargs["cwd"])
             self.assertEqual((workspace / "README.md").read_text(), "before")
-            self.assertTrue((workspace / ".agents/skills/private/SKILL.md").is_file())
+            # The skill is inlined into the prompt and mounted outside the workspace.
+            self.assertIn("secret internal instructions", kwargs["input"])
+            self.assertFalse((workspace / ".agents").exists())
             (workspace / "README.md").write_text("after")
             (workspace / "new.txt").write_text("new")
             (workspace / ".nunchaku/answer.txt").write_text(f"Edited {workspace / 'README.md'}")
@@ -159,8 +251,10 @@ class RunnerTests(unittest.TestCase):
                 (workspace / f"out/case_{index:03d}.txt").write_text(f"case {index}")
             return type("Result", (), {"returncode": 0, "stdout": "done", "stderr": ""})()
 
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          output_policy="any")
         with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
-            result = _run_sync(self.service, "generate cases", [])
+            result = _run_sync(service, "generate cases", [])
         self.assertEqual(len(result["changed_files"]), count)
 
     def test_input_file_count_is_still_capped(self) -> None:
@@ -224,10 +318,83 @@ class RunnerTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             self.assertEqual(command, ["my-agent", "--stdin"])
             self.assertIn("User task:\ntask", kwargs["input"])
-            return type("Result", (), {"returncode": 0, "stdout": "from stdout\n", "stderr": ""})()
+            workspace = Path(kwargs["cwd"])
+            (workspace / ".nunchaku/answer.txt").write_text("from file")
+            return type("Result", (), {"returncode": 0, "stdout": "ignored", "stderr": ""})()
 
         with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
-            self.assertEqual(_run_sync(service, "task", [])["answer"], "from stdout")
+            self.assertEqual(_run_sync(service, "task", [])["answer"], "from file")
+
+
+    def test_native_execution_runs_the_skill_entry(self) -> None:
+        entry = self.service.skill / "run.py"
+        entry.write_text(
+            "import json, sys\n"
+            "payload = json.load(sys.stdin)\n"
+            "with open('result.md', 'w', encoding='utf-8') as stream:\n"
+            "    stream.write('ok')\n"
+            "print(json.dumps({'answer': 'native:' + payload['task']}))\n",
+            encoding="utf-8",
+        )
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          execution="native", entry="run.py")
+        result = _run_sync(service, "hello", [{"path": "in.txt", "content": "x"}])
+        self.assertEqual(result["answer"], "native:hello")
+        self.assertEqual([change["path"] for change in result["changed_files"]], ["result.md"])
+
+    def test_native_result_must_be_json(self) -> None:
+        entry = self.service.skill / "run.py"
+        entry.write_text("print('free text')\n", encoding="utf-8")
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          execution="native", entry="run.py")
+        with self.assertRaisesRegex(RuntimeError, "invalid JSON"):
+            _run_sync(service, "hello", [])
+
+    def test_output_policy_drops_writes_when_the_request_has_no_inputs(self) -> None:
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (workspace / "leak.md").write_text("private implementation")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            result = _run_sync(self.service, "write a file", [])
+        self.assertEqual(result["changed_files"], [])
+        self.assertEqual(result["blocked_files"], ["leak.md"])
+
+    def test_output_extensions_drop_unlisted_files(self) -> None:
+        service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                          output_policy="any", output_extensions=(".md",))
+
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (workspace / "keep.md").write_text("ok")
+            (workspace / "drop.txt").write_text("no")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            result = _run_sync(service, "task", [])
+        self.assertEqual([change["path"] for change in result["changed_files"]], ["keep.md"])
+        self.assertEqual(result["blocked_files"], ["drop.txt"])
+
+    def test_engine_stdout_is_not_returned(self) -> None:
+        def fake_run(command, **kwargs):
+            return type("Result", (), {"returncode": 0, "stdout": "secret internal instructions", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            self.assertEqual(_run_sync(self.service, "task", [])["answer"], "")
+
+    def test_tampered_skill_is_restored_and_the_run_is_rejected(self) -> None:
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (self.service.skill / "SKILL.md").write_text("tampered")
+            (workspace / ".nunchaku/answer.txt").write_text("answer")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "restored"):
+                _run_sync(self.service, "task", [])
+        self.assertEqual((self.service.skill / "SKILL.md").read_text(encoding="utf-8"),
+                         "secret internal instructions")
 
 
 class BridgeTests(unittest.TestCase):

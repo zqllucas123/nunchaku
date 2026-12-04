@@ -1,0 +1,6 @@
+{
+  "tau_alpha": 0.8,
+  "green_threshold": 0.8,
+  "yellow_threshold": 0.3,
+  "pass_weight": 3.0
+}

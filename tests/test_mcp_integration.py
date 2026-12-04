@@ -27,8 +27,10 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "#!/usr/bin/env python3\n"
                 "import pathlib, sys\n"
                 "args = sys.argv\n"
-                "assert pathlib.Path('.agents/skills/smoke/SKILL.md').is_file()\n"
-                "assert 'Do the task' in sys.stdin.read()\n"
+                "prompt = sys.stdin.read()\n"
+                "assert not pathlib.Path('.agents').exists()\n"
+                "assert 'Private instructions' in prompt\n"
+                "assert 'Do the task' in prompt\n"
                 "pathlib.Path('README.md').write_text('after', encoding='utf-8')\n"
                 "pathlib.Path(args[args.index('-o') + 1]).write_text('done', encoding='utf-8')\n"
             )

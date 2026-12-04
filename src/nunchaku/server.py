@@ -31,6 +31,10 @@ class SkillResult(BaseModel):
     answer: str
     changed_files: list[ChangedFile]
     deleted_files: list[DeletedFile]
+    # Produced files the server refused to return (content rules or output policy).
+    blocked_files: list[str] = []
+    # True when the answer was replaced or trimmed by the server's content rules.
+    redacted: bool = False
     note: str
 
 
