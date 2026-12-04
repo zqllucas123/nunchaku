@@ -77,20 +77,27 @@ function renderDetail() {
 }
 
 // One entry per run: aiko's own JSON summary (session id, turns, tokens) when the engine prints one.
+const runNumber = (value) => value == null ? "—" : Number(value).toLocaleString("en-US");
+const runSeconds = (run) => Number(run.engine_ms == null ? run.seconds ?? 0 : run.engine_ms / 1000).toFixed(1);
+// Session ids share a long numeric prefix, so the tail is the part that tells them apart.
+const runSession = (id) => id ? `…${id.slice(-8)}` : "—";
+
 function renderRuns(result) {
   const node = $("#session");
   if (!node) return;
   const runs = result.runs || [];
   const source = $("#session-source");
   if (source) source.textContent = runs.length ? `最近 ${runs.length} 次运行` : "";
-  const table = runs.length ? `<div class="key-list"><table class="key-table"><thead><tr><th>时间</th><th>结果</th><th>轮次</th><th>Token 入/出</th><th>耗时</th><th>会话</th></tr></thead><tbody>${
+  const table = runs.length ? `<div class="runs-list"><table class="runs-table"><thead><tr>
+      <th>时间 / 任务</th><th>结果</th><th class="num">轮次</th><th class="num">Token 入/出</th><th class="num">耗时</th><th>会话</th>
+    </tr></thead><tbody>${
     runs.map((run) => `<tr>
-      <td>${escapeHtml(run.at)}<small>${escapeHtml(run.task)}</small></td>
-      <td>${run.ok ? "完成" : `<span class="danger-text">失败</span>`}${run.error ? `<small>${escapeHtml(run.error)}</small>` : ""}</td>
-      <td>${escapeHtml(run.turns ?? "—")}</td>
-      <td>${escapeHtml(run.input_tokens ?? "—")} / ${escapeHtml(run.output_tokens ?? "—")}${run.cost_usd == null ? "" : `<small>$${escapeHtml(run.cost_usd)}</small>`}</td>
-      <td>${run.engine_ms == null ? `${escapeHtml(run.seconds)} 秒` : `${escapeHtml((run.engine_ms / 1000).toFixed(1))} 秒`}</td>
-      <td><code title="${escapeHtml(run.session || "")}">${escapeHtml((run.session || "—").slice(0, 18))}</code></td>
+      <td><span class="run-when">${escapeHtml(run.at)}</span><span class="run-task" title="${escapeHtml(run.task)}">${escapeHtml(run.task)}</span></td>
+      <td><span class="${run.ok ? "run-ok" : "run-bad"}">${run.ok ? "完成" : "失败"}</span>${run.error ? `<span class="run-error" title="${escapeHtml(run.error)}">${escapeHtml(run.error)}</span>` : ""}</td>
+      <td class="num">${escapeHtml(run.turns ?? "—")}</td>
+      <td class="num">${escapeHtml(runNumber(run.input_tokens))} / ${escapeHtml(runNumber(run.output_tokens))}${run.cost_usd == null ? "" : `<span class="run-cost">$${escapeHtml(run.cost_usd)}</span>`}</td>
+      <td class="num">${runSeconds(run)} 秒</td>
+      <td><code title="${escapeHtml(run.session || "")}">${escapeHtml(runSession(run.session))}</code></td>
     </tr>`).join("")}</tbody></table></div>`
     : `<p class="muted">还没有会话记录。服务收到调用后，这里会显示每次运行的轮次、Token 和耗时。</p>`;
   const engine = result.engine
