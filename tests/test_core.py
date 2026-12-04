@@ -189,6 +189,25 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("L2", audit)
         self.assertNotIn("def calculate", audit)
 
+    def test_guard_mode_can_be_rolled_back(self) -> None:
+        (self.service.skill / "ts.py").write_text("def calculate(signal_cfg):\n    return 0\n",
+                                                  encoding="utf-8")
+        answer = "def calculate(signal_cfg):"
+
+        def fake_run(command, **kwargs):
+            workspace = Path(kwargs["cwd"])
+            (workspace / ".nunchaku/answer.txt").write_text(answer, encoding="utf-8")
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        for mode, redacted in (("enforce", True), ("shadow", False), ("off", False)):
+            service = Service("private", "do a task", self.service.skill, "codex", "127.0.0.1", 8765,
+                              output_policy="any", leak_guard={"mode": mode})
+            with patch("nunchaku.runner.subprocess.run", side_effect=fake_run):
+                result = _run_sync(service, "task", [])
+            self.assertEqual(result["redacted"], redacted, mode)
+            if not redacted:
+                self.assertEqual(result["answer"], answer, mode)
+
     def test_snapshot_changes_and_private_skill_is_not_returned(self) -> None:
         def fake_run(command, **kwargs):
             workspace = Path(kwargs["cwd"])
